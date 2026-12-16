@@ -41,7 +41,17 @@ import {
 interface CompactTrailingSummary {
   primary: string;
   primaryColor: string;
+  /** Weekly window shown next to a short (5h/session) window, e.g. "wk 95%". */
+  weekly?: { text: string; color: string };
   secondary?: string;
+}
+
+function isWeeklyWindow(win: ProviderUsageItem["windows"][number]): boolean {
+  return /week/i.test(win.id) || win.shortLabel?.trim().toLowerCase() === "wk";
+}
+
+function isSessionWindow(win: ProviderUsageItem["windows"][number]): boolean {
+  return /five_hour|5h|session/i.test(win.id) || win.shortLabel?.trim().toLowerCase() === "5h";
 }
 
 function buildRowLabel(
@@ -166,8 +176,40 @@ export function UsageSidebarFooterItem({
       return { primary: t("common.unavailable"), primaryColor: theme.colors.statusWarning };
     }
 
-    const primaryWindow = pickPrimaryWindow(provider.windows ?? []);
     const primaryBalance = provider.balances?.[0] ?? null;
+
+    // Session (5h) + weekly plans such as Claude and Codex: show both instead of
+    // only the tighter one, so the weekly allowance is visible at a glance.
+    const sessionWindow = (provider.windows ?? []).find(isSessionWindow);
+    const weeklyWindow = (provider.windows ?? []).find(isWeeklyWindow);
+    const sessionPct = sessionWindow ? resolveRemainingPct(sessionWindow) : null;
+    const weeklyPct = weeklyWindow ? resolveRemainingPct(weeklyWindow) : null;
+    if (sessionWindow && weeklyWindow && sessionPct !== null && weeklyPct !== null) {
+      const tighter = weeklyPct < sessionPct ? weeklyWindow : sessionWindow;
+      const parts: string[] = [];
+      if (primaryBalance) parts.push(formatBalanceCompact(primaryBalance));
+      const countdown = formatResetCountdown(
+        tighter.resetsAt ?? findResetFromDetails(provider.details),
+        nowMs,
+        "compact",
+        locale,
+      );
+      if (countdown) parts.push(countdown);
+      return {
+        primary: formatPercent(sessionPct),
+        primaryColor: toneToColor(sessionWindow.tone, theme, sessionPct),
+        weekly: {
+          text: t("sidebar.wkCompact", { pct: formatPercent(weeklyPct) }),
+          color:
+            weeklyPct <= 25
+              ? toneToColor(weeklyWindow.tone, theme, weeklyPct)
+              : theme.colors.foregroundMuted,
+        },
+        secondary: parts.length > 0 ? parts.join(" · ") : undefined,
+      };
+    }
+
+    const primaryWindow = pickPrimaryWindow(provider.windows ?? []);
     const remainingPct = primaryWindow ? resolveRemainingPct(primaryWindow) : null;
 
     const secondaryParts: string[] = [];
@@ -468,6 +510,11 @@ export function UsageSidebarFooterItem({
       <Text style={[styles.primaryText, { color: summary.primaryColor }]} numberOfLines={1}>
         {summary.primary}
       </Text>
+      {summary.weekly ? (
+        <Text style={[styles.secondaryText, { color: summary.weekly.color }]} numberOfLines={1}>
+          {summary.weekly.text}
+        </Text>
+      ) : null}
       {summary.secondary ? (
         <Text style={styles.secondaryText} numberOfLines={1}>
           {summary.secondary}
