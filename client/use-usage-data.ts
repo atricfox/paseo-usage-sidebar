@@ -9,6 +9,7 @@ import type { SidebarIcon } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { accountUsageRpc } from "../shared/antigravity";
+import { copilotQuotaRpc } from "../shared/copilot";
 import { deepSeekBalanceRpc } from "../shared/deepseek";
 import { openCodeUsageRpc } from "../shared/opencode";
 import { piUsageRpc } from "../shared/pi";
@@ -16,6 +17,8 @@ import {
   usageSidebarDeviceLayout,
   usageSidebarSettings,
 } from "../shared/settings";
+import { mergeCopilotQuota, type CopilotMergeLabels } from "./copilot-merge";
+import { usePluginI18n } from "./messages";
 import { findBundledProviderIcon } from "./provider-icons";
 
 export const USAGE_POLL_INTERVAL_MS = 60_000;
@@ -46,9 +49,40 @@ export interface ProviderAgentUsageSummary {
 
 export function useProviderUsageQuery(hostId: string) {
   const paseo = usePaseo();
+  const fetchCopilotQuota = useRpc(copilotQuotaRpc);
+  const { t, locale } = usePluginI18n();
+  const copilotLabels = useMemo<CopilotMergeLabels>(
+    () => ({
+      chat: t("copilot.chat"),
+      completions: t("copilot.completions"),
+      premium: t("copilot.premium"),
+      chatShort: t("copilot.chatShort"),
+      completionsShort: t("copilot.completionsShort"),
+      premiumShort: t("copilot.premiumShort"),
+      remainingDetail: (label) => t("copilot.remainingDetail", { label }),
+      premiumNotIncluded: t("copilot.premium"),
+      premiumNotIncludedValue: t("copilot.premiumNotIncluded"),
+      planFree: t("copilot.planFree"),
+      planDetail: t("copilot.planDetail"),
+      resetDetail: t("copilot.resetDetail"),
+    }),
+    [t],
+  );
   return useQuery({
-    queryKey: ["usage-sidebar", "providers", hostId],
-    queryFn: () => paseo.providers.listUsage(),
+    queryKey: ["usage-sidebar", "providers", hostId, locale],
+    queryFn: async () => {
+      const data = await paseo.providers.listUsage();
+      // Paseo's built-in Copilot source only reads premium requests (0/0 on Copilot
+      // Free); fill in chat/completions from the plugin's own read when it works.
+      if (!data.providers.some((item) => item.providerId.toLowerCase() === "copilot")) {
+        return data;
+      }
+      try {
+        return mergeCopilotQuota(data, await fetchCopilotQuota({}), copilotLabels);
+      } catch {
+        return data;
+      }
+    },
     refetchInterval: USAGE_POLL_INTERVAL_MS,
     staleTime: 30_000,
     retry: 1,
