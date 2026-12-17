@@ -38,20 +38,55 @@ import {
 
 
 
+type ProviderWindow = ProviderUsageItem["windows"][number];
+
+/** One "5h 18% 3h24m" piece of a row: window tag, remaining percent, reset countdown. */
+interface WindowSegment {
+  tag: string;
+  pct: string;
+  color: string;
+  countdown?: string;
+}
+
 interface CompactTrailingSummary {
   primary: string;
   primaryColor: string;
-  /** Weekly window shown next to a short (5h/session) window, e.g. "wk 95%". */
-  weekly?: { text: string; color: string };
+  /** When set, rendered instead of `primary`: 5h first, then weekly. */
+  segments?: WindowSegment[];
   secondary?: string;
 }
 
-function isWeeklyWindow(win: ProviderUsageItem["windows"][number]): boolean {
-  return /week/i.test(win.id) || win.shortLabel?.trim().toLowerCase() === "wk";
+function isWeeklyWindow(win: ProviderWindow): boolean {
+  return /week/i.test(win.id) || /(^|\s)wk$/i.test(win.shortLabel?.trim() ?? "");
 }
 
-function isSessionWindow(win: ProviderUsageItem["windows"][number]): boolean {
-  return /five_hour|5h|session/i.test(win.id) || win.shortLabel?.trim().toLowerCase() === "5h";
+function isSessionWindow(win: ProviderWindow): boolean {
+  return (
+    /five_hour|5h|session/i.test(win.id) || /(^|\s)5h$/i.test(win.shortLabel?.trim() ?? "")
+  );
+}
+
+interface WindowGroup {
+  /** "" for providers whose windows are not grouped (Claude, Codex). */
+  name: string;
+  windows: ProviderWindow[];
+}
+
+/**
+ * Antigravity reports one provider with windows per model group, labelled
+ * "Gemini · Weekly", "Claude and GPT · 5h". Split those into one row per group so
+ * each row can show its own 5h + weekly pair.
+ */
+function splitWindowGroups(windows: readonly ProviderWindow[]): WindowGroup[] {
+  const groups: WindowGroup[] = [];
+  for (const win of windows) {
+    const sep = win.label.indexOf(" · ");
+    const name = sep > 0 ? win.label.slice(0, sep) : "";
+    const existing = groups.find((group) => group.name === name);
+    if (existing) existing.windows.push(win);
+    else groups.push({ name, windows: [win] });
+  }
+  return groups.length > 1 ? groups : [{ name: "", windows: [...windows] }];
 }
 
 function buildRowLabel(
@@ -168,7 +203,10 @@ export function UsageSidebarFooterItem({
       piQuery.data?.status === "available" ||
       piQuery.data?.status === "error");
 
-  const buildProviderSummary = (provider: ProviderUsageItem): CompactTrailingSummary => {
+  const buildProviderSummary = (
+    provider: ProviderUsageItem,
+    windows: readonly ProviderWindow[] = provider.windows ?? [],
+  ): CompactTrailingSummary => {
     if (provider.status === "error") {
       return { primary: t("common.error"), primaryColor: theme.colors.statusDanger };
     }
@@ -178,38 +216,33 @@ export function UsageSidebarFooterItem({
 
     const primaryBalance = provider.balances?.[0] ?? null;
 
-    // Session (5h) + weekly plans such as Claude and Codex: show both instead of
-    // only the tighter one, so the weekly allowance is visible at a glance.
-    const sessionWindow = (provider.windows ?? []).find(isSessionWindow);
-    const weeklyWindow = (provider.windows ?? []).find(isWeeklyWindow);
-    const sessionPct = sessionWindow ? resolveRemainingPct(sessionWindow) : null;
-    const weeklyPct = weeklyWindow ? resolveRemainingPct(weeklyWindow) : null;
-    if (sessionWindow && weeklyWindow && sessionPct !== null && weeklyPct !== null) {
-      const tighter = weeklyPct < sessionPct ? weeklyWindow : sessionWindow;
-      const parts: string[] = [];
-      if (primaryBalance) parts.push(formatBalanceCompact(primaryBalance));
-      const countdown = formatResetCountdown(
-        tighter.resetsAt ?? findResetFromDetails(provider.details),
-        nowMs,
-        "compact",
-        locale,
-      );
-      if (countdown) parts.push(countdown);
-      return {
-        primary: formatPercent(sessionPct),
-        primaryColor: toneToColor(sessionWindow.tone, theme, sessionPct),
-        weekly: {
-          text: t("sidebar.wkCompact", { pct: formatPercent(weeklyPct) }),
+    // Session (5h) + weekly plans (Claude, Codex, Antigravity groups): show
+    // "5h <pct> <reset> · wk <pct> <reset>" so both allowances are visible.
+    const sessionWindow = windows.find(isSessionWindow);
+    const weeklyWindow = windows.find(isWeeklyWindow);
+    if (sessionWindow && weeklyWindow) {
+      const segment = (tag: string, win: ProviderWindow): WindowSegment => {
+        const pct = resolveRemainingPct(win);
+        return {
+          tag,
+          pct: pct === null ? "—" : formatPercent(pct),
           color:
-            weeklyPct <= 25
-              ? toneToColor(weeklyWindow.tone, theme, weeklyPct)
-              : theme.colors.foregroundMuted,
-        },
-        secondary: parts.length > 0 ? parts.join(" · ") : undefined,
+            pct === null ? theme.colors.foregroundMuted : toneToColor(win.tone, theme, pct),
+          countdown:
+            pct === null
+              ? undefined
+              : formatResetCountdown(win.resetsAt, nowMs, "compact", locale) ?? undefined,
+        };
+      };
+      return {
+        primary: "",
+        primaryColor: theme.colors.foregroundMuted,
+        segments: [segment("5h", sessionWindow), segment("wk", weeklyWindow)],
+        secondary: primaryBalance ? formatBalanceCompact(primaryBalance) : undefined,
       };
     }
 
-    const primaryWindow = pickPrimaryWindow(provider.windows ?? []);
+    const primaryWindow = pickPrimaryWindow(windows);
     const remainingPct = primaryWindow ? resolveRemainingPct(primaryWindow) : null;
 
     const secondaryParts: string[] = [];
@@ -507,14 +540,20 @@ export function UsageSidebarFooterItem({
 
   const renderTrailing = (summary: CompactTrailingSummary) => (
     <View style={styles.trailing}>
-      <Text style={[styles.primaryText, { color: summary.primaryColor }]} numberOfLines={1}>
-        {summary.primary}
-      </Text>
-      {summary.weekly ? (
-        <Text style={[styles.secondaryText, { color: summary.weekly.color }]} numberOfLines={1}>
-          {summary.weekly.text}
+      {summary.segments ? (
+        summary.segments.map((segment, index) => (
+          <Text key={segment.tag} style={styles.secondaryText} numberOfLines={1}>
+            {index > 0 ? "· " : ""}
+            {segment.tag}{" "}
+            <Text style={[styles.primaryText, { color: segment.color }]}>{segment.pct}</Text>
+            {segment.countdown ? ` ${segment.countdown}` : ""}
+          </Text>
+        ))
+      ) : (
+        <Text style={[styles.primaryText, { color: summary.primaryColor }]} numberOfLines={1}>
+          {summary.primary}
         </Text>
-      ) : null}
+      )}
       {summary.secondary ? (
         <Text style={styles.secondaryText} numberOfLines={1}>
           {summary.secondary}
@@ -562,20 +601,27 @@ export function UsageSidebarFooterItem({
           })}
         />
       ) : (
-        visibleProviders.map((provider, index) => {
+        visibleProviders.flatMap((provider, index) => {
           const focusKey = providerFocusKey(provider, index);
-          const summary = buildProviderSummary(provider);
-          return (
+          const baseLabel = buildRowLabel(provider, duplicateNames, index);
+          const isAntigravity = provider.providerId.toLowerCase() === "antigravity";
+          return splitWindowGroups(provider.windows ?? []).map((group) => (
             <SidebarRow
-              key={focusKey}
-              id={`provider-${provider.providerId}-${index}`}
+              key={`${focusKey}-${group.name}`}
+              id={`provider-${provider.providerId}-${index}${group.name ? `-${group.name}` : ""}`}
               icon={resolveIcon([provider.providerId], "Gauge")}
-              label={buildRowLabel(provider, duplicateNames, index)}
+              label={
+                !group.name
+                  ? baseLabel
+                  : isAntigravity
+                    ? shortAntigravityGroupLabel(group.name)
+                    : `${baseLabel} ${group.name}`
+              }
               active={isOnUsageScreen && activeFocus === focusKey}
               onPress={() => openScreen({ screenId: USAGE_SCREEN_ID, params: { focus: focusKey } })}
-              trailing={renderTrailing(summary)}
+              trailing={renderTrailing(buildProviderSummary(provider, group.windows))}
             />
-          );
+          ));
         })
       )}
 
