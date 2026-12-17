@@ -66,6 +66,17 @@ function isSessionWindow(win: ProviderWindow): boolean {
   );
 }
 
+/** Single-unit countdown for weekly windows: "3d", "9h", "42m". */
+function coarseCountdown(iso: string | null | undefined, nowMs: number): string | undefined {
+  if (!iso) return undefined;
+  const target = Date.parse(iso);
+  if (!Number.isFinite(target)) return undefined;
+  const minutes = Math.max(1, Math.ceil((target - nowMs) / 60_000));
+  if (minutes >= 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`;
+  if (minutes >= 60) return `${Math.floor(minutes / 60)}h`;
+  return `${minutes}m`;
+}
+
 interface WindowGroup {
   /** "" for providers whose windows are not grouped (Claude, Codex). */
   name: string;
@@ -132,6 +143,16 @@ export function UsageSidebarFooterItem({
       },
       primaryText: {
         fontSize: 11,
+        fontWeight: "600" as const,
+        fontVariant: ["tabular-nums" as const],
+      },
+      segmentText: {
+        fontSize: 10,
+        color: theme.colors.foregroundMuted,
+        fontVariant: ["tabular-nums" as const],
+      },
+      segmentPct: {
+        fontSize: 10,
         fontWeight: "600" as const,
         fontVariant: ["tabular-nums" as const],
       },
@@ -223,22 +244,27 @@ export function UsageSidebarFooterItem({
     if (sessionWindow && weeklyWindow) {
       const segment = (tag: string, win: ProviderWindow): WindowSegment => {
         const pct = resolveRemainingPct(win);
+        let countdown: string | undefined;
+        if (pct !== null) {
+          countdown =
+            tag === "wk"
+              ? coarseCountdown(win.resetsAt, nowMs)
+              : formatResetCountdown(win.resetsAt, nowMs, "compact", locale) ??
+                // No reset time is reported while the 5h window is untouched.
+                "5h";
+        }
         return {
           tag,
           pct: pct === null ? "—" : formatPercent(pct),
           color:
             pct === null ? theme.colors.foregroundMuted : toneToColor(win.tone, theme, pct),
-          countdown:
-            pct === null
-              ? undefined
-              : formatResetCountdown(win.resetsAt, nowMs, "compact", locale) ?? undefined,
+          countdown,
         };
       };
       return {
         primary: "",
         primaryColor: theme.colors.foregroundMuted,
         segments: [segment("5h", sessionWindow), segment("wk", weeklyWindow)],
-        secondary: primaryBalance ? formatBalanceCompact(primaryBalance) : undefined,
       };
     }
 
@@ -542,10 +568,9 @@ export function UsageSidebarFooterItem({
     <View style={styles.trailing}>
       {summary.segments ? (
         summary.segments.map((segment, index) => (
-          <Text key={segment.tag} style={styles.secondaryText} numberOfLines={1}>
-            {index > 0 ? "· " : ""}
-            {segment.tag}{" "}
-            <Text style={[styles.primaryText, { color: segment.color }]}>{segment.pct}</Text>
+          <Text key={segment.tag} style={styles.segmentText} numberOfLines={1}>
+            {index > 0 ? "·  " : ""}
+            <Text style={[styles.segmentPct, { color: segment.color }]}>{segment.pct}</Text>
             {segment.countdown ? ` ${segment.countdown}` : ""}
           </Text>
         ))
