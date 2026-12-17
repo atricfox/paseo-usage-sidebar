@@ -261,6 +261,8 @@ export function useAgentUsageSummaryQuery(hostId: string) {
   });
 }
 
+const EMPTY_ORDER: string[] = [];
+
 export function useUsageVisibility(hostId: string) {
   const settings = useSettings(usageSidebarSettings);
   const queryClient = useQueryClient();
@@ -272,6 +274,16 @@ export function useUsageVisibility(hostId: string) {
     settings.status === "ready" ? settings.values.reusePiCredentials : false;
   const showOpenCodeFreeModels =
     settings.status === "ready" ? settings.values.showOpenCodeFreeModels : false;
+
+  const rowOrder = settings.status === "ready" ? settings.values.rowOrder : EMPTY_ORDER;
+
+  const setRowOrder = useCallback(
+    async (next: string[]): Promise<boolean> => {
+      if (settings.status !== "ready") return false;
+      return settings.save({ ...settings.values, rowOrder: next }, settings.revision);
+    },
+    [settings],
+  );
 
   const hiddenSet = useMemo(() => new Set(hiddenList), [hiddenList]);
 
@@ -390,6 +402,8 @@ export function useUsageVisibility(hostId: string) {
     saveError: settings.saveError,
     hiddenIds: hiddenList,
     hiddenSet,
+    rowOrder,
+    setRowOrder,
     reuseOpenCodeCredentials,
     reusePiCredentials,
     showOpenCodeFreeModels,

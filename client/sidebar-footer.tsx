@@ -1,6 +1,6 @@
 import type { PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { SidebarRow, SidebarSeparator } from "@getpaseo/plugin/client/ui";
-import { useMemo } from "react";
+import { SidebarRow, SidebarSeparator, type SidebarIcon } from "@getpaseo/plugin/client/ui";
+import { Fragment, useMemo, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { AntigravityGroup, AntigravityUsageResult } from "../shared/antigravity";
 import {
@@ -24,6 +24,7 @@ import {
   type ProviderUsageItem,
 } from "./format";
 import { usePluginI18n } from "./messages";
+import { applyRowOrder, publishSidebarRows } from "./row-order";
 import {
   USAGE_SCREEN_ID,
   useAntigravityUsageQuery,
@@ -38,10 +39,66 @@ import {
 
 
 
+type ProviderWindow = ProviderUsageItem["windows"][number];
+
+/** One "5h 18% 3h24m" piece of a row: window tag, remaining percent, reset countdown. */
+interface WindowSegment {
+  tag: string;
+  pct: string;
+  color: string;
+  countdown?: string;
+}
+
 interface CompactTrailingSummary {
   primary: string;
   primaryColor: string;
+  /** When set, rendered instead of `primary`: 5h first, then weekly. */
+  segments?: WindowSegment[];
   secondary?: string;
+}
+
+function isWeeklyWindow(win: ProviderWindow): boolean {
+  return /week/i.test(win.id) || /(^|\s)wk$/i.test(win.shortLabel?.trim() ?? "");
+}
+
+function isSessionWindow(win: ProviderWindow): boolean {
+  return (
+    /five_hour|5h|session/i.test(win.id) || /(^|\s)5h$/i.test(win.shortLabel?.trim() ?? "")
+  );
+}
+
+/** Single-unit countdown for weekly windows: "3d", "9h", "42m". */
+function coarseCountdown(iso: string | null | undefined, nowMs: number): string | undefined {
+  if (!iso) return undefined;
+  const target = Date.parse(iso);
+  if (!Number.isFinite(target)) return undefined;
+  const minutes = Math.max(1, Math.ceil((target - nowMs) / 60_000));
+  if (minutes >= 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`;
+  if (minutes >= 60) return `${Math.floor(minutes / 60)}h`;
+  return `${minutes}m`;
+}
+
+interface WindowGroup {
+  /** "" for providers whose windows are not grouped (Claude, Codex). */
+  name: string;
+  windows: ProviderWindow[];
+}
+
+/**
+ * Antigravity reports one provider with windows per model group, labelled
+ * "Gemini · Weekly", "Claude and GPT · 5h". Split those into one row per group so
+ * each row can show its own 5h + weekly pair.
+ */
+function splitWindowGroups(windows: readonly ProviderWindow[]): WindowGroup[] {
+  const groups: WindowGroup[] = [];
+  for (const win of windows) {
+    const sep = win.label.indexOf(" · ");
+    const name = sep > 0 ? win.label.slice(0, sep) : "";
+    const existing = groups.find((group) => group.name === name);
+    if (existing) existing.windows.push(win);
+    else groups.push({ name, windows: [win] });
+  }
+  return groups.length > 1 ? groups : [{ name: "", windows: [...windows] }];
 }
 
 function buildRowLabel(
@@ -87,6 +144,16 @@ export function UsageSidebarFooterItem({
       },
       primaryText: {
         fontSize: 11,
+        fontWeight: "600" as const,
+        fontVariant: ["tabular-nums" as const],
+      },
+      segmentText: {
+        fontSize: 10,
+        color: theme.colors.foregroundMuted,
+        fontVariant: ["tabular-nums" as const],
+      },
+      segmentPct: {
+        fontSize: 10,
         fontWeight: "600" as const,
         fontVariant: ["tabular-nums" as const],
       },
@@ -158,7 +225,10 @@ export function UsageSidebarFooterItem({
       piQuery.data?.status === "available" ||
       piQuery.data?.status === "error");
 
-  const buildProviderSummary = (provider: ProviderUsageItem): CompactTrailingSummary => {
+  const buildProviderSummary = (
+    provider: ProviderUsageItem,
+    windows: readonly ProviderWindow[] = provider.windows ?? [],
+  ): CompactTrailingSummary => {
     if (provider.status === "error") {
       return { primary: t("common.error"), primaryColor: theme.colors.statusDanger };
     }
@@ -166,8 +236,40 @@ export function UsageSidebarFooterItem({
       return { primary: t("common.unavailable"), primaryColor: theme.colors.statusWarning };
     }
 
-    const primaryWindow = pickPrimaryWindow(provider.windows ?? []);
     const primaryBalance = provider.balances?.[0] ?? null;
+
+    // Session (5h) + weekly plans (Claude, Codex, Antigravity groups): show
+    // "5h <pct> <reset> · wk <pct> <reset>" so both allowances are visible.
+    const sessionWindow = windows.find(isSessionWindow);
+    const weeklyWindow = windows.find(isWeeklyWindow);
+    if (sessionWindow && weeklyWindow) {
+      const segment = (tag: string, win: ProviderWindow): WindowSegment => {
+        const pct = resolveRemainingPct(win);
+        let countdown: string | undefined;
+        if (pct !== null) {
+          countdown =
+            tag === "wk"
+              ? coarseCountdown(win.resetsAt, nowMs)
+              : formatResetCountdown(win.resetsAt, nowMs, "compact", locale) ??
+                // No reset time is reported while the 5h window is untouched.
+                "5h";
+        }
+        return {
+          tag,
+          pct: pct === null ? "—" : formatPercent(pct),
+          color:
+            pct === null ? theme.colors.foregroundMuted : toneToColor(win.tone, theme, pct),
+          countdown,
+        };
+      };
+      return {
+        primary: "",
+        primaryColor: theme.colors.foregroundMuted,
+        segments: [segment("5h", sessionWindow), segment("wk", weeklyWindow)],
+      };
+    }
+
+    const primaryWindow = pickPrimaryWindow(windows);
     const remainingPct = primaryWindow ? resolveRemainingPct(primaryWindow) : null;
 
     const secondaryParts: string[] = [];
@@ -465,9 +567,19 @@ export function UsageSidebarFooterItem({
 
   const renderTrailing = (summary: CompactTrailingSummary) => (
     <View style={styles.trailing}>
-      <Text style={[styles.primaryText, { color: summary.primaryColor }]} numberOfLines={1}>
-        {summary.primary}
-      </Text>
+      {summary.segments ? (
+        summary.segments.map((segment, index) => (
+          <Text key={segment.tag} style={styles.segmentText} numberOfLines={1}>
+            {index > 0 ? "·  " : ""}
+            <Text style={[styles.segmentPct, { color: segment.color }]}>{segment.pct}</Text>
+            {segment.countdown ? ` ${segment.countdown}` : ""}
+          </Text>
+        ))
+      ) : (
+        <Text style={[styles.primaryText, { color: summary.primaryColor }]} numberOfLines={1}>
+          {summary.primary}
+        </Text>
+      )}
       {summary.secondary ? (
         <Text style={styles.secondaryText} numberOfLines={1}>
           {summary.secondary}
@@ -476,8 +588,106 @@ export function UsageSidebarFooterItem({
     </View>
   );
 
+  const rows: Array<{ key: string; label: string; node: ReactNode }> = [];
+  const pushRow = (key: string, label: string, element: ReactElement) =>
+    rows.push({ key, label, node: <Fragment key={key}>{element}</Fragment> });
+
+  if (!(providersQuery.isPending && allProviders.length === 0) &&
+      !(providersQuery.isError && allProviders.length === 0)) {
+    visibleProviders.forEach((provider, index) => {
+      const focusKey = providerFocusKey(provider, index);
+      const baseLabel = buildRowLabel(provider, duplicateNames, index);
+      const isAntigravity = provider.providerId.toLowerCase() === "antigravity";
+      const providerKey = `provider:${provider.providerId}${duplicateNames.size > 0 ? `:${baseLabel}` : ""}`;
+      for (const group of splitWindowGroups(provider.windows ?? [])) {
+        const label = !group.name
+          ? baseLabel
+          : isAntigravity
+            ? shortAntigravityGroupLabel(group.name)
+            : `${baseLabel} ${group.name}`;
+        pushRow(
+          group.name ? `${providerKey}:${group.name}` : providerKey,
+          label,
+          <SidebarRow
+            id={`provider-${provider.providerId}-${index}${group.name ? `-${group.name}` : ""}`}
+            icon={resolveIcon([provider.providerId], "Gauge")}
+            label={label}
+            active={isOnUsageScreen && activeFocus === focusKey}
+            onPress={() => openScreen({ screenId: USAGE_SCREEN_ID, params: { focus: focusKey } })}
+            trailing={renderTrailing(buildProviderSummary(provider, group.windows))}
+          />,
+        );
+      }
+    });
+  }
+
+  const extendedRow = (
+    key: string,
+    show: boolean,
+    id: string,
+    icon: SidebarIcon,
+    label: string,
+    focus: string,
+    summary: CompactTrailingSummary,
+  ) => {
+    if (!show) return;
+    pushRow(
+      key,
+      label,
+      <SidebarRow
+        id={id}
+        icon={icon}
+        label={label}
+        active={isOnUsageScreen && activeFocus === focus}
+        onPress={() => openScreen({ screenId: USAGE_SCREEN_ID, params: { focus } })}
+        trailing={renderTrailing(summary)}
+      />,
+    );
+  };
+
+  extendedRow("claude-unconfigured", showClaudeUnconfigured, "provider-claude-unconfigured",
+    resolveIcon(["claude"], "Gauge"), t("claude.title"), "claude-unconfigured",
+    { primary: t("common.unconfigured"), primaryColor: theme.colors.foregroundMuted });
+  extendedRow(EXTENDED_SOURCE_IDS.deepseek, showDeepSeek, "deepseek-balance",
+    resolveIcon(["deepseek", "dsh"], "Wallet"), "DeepSeek", EXTENDED_SOURCE_IDS.deepseek, deepSeekSummary);
+  extendedRow(EXTENDED_SOURCE_IDS.opencodeGo, showOpenCodeGo, "opencode-go-quota",
+    resolveIcon(["opencode-go", "opencode"], "Zap"), "OpenCode Go", EXTENDED_SOURCE_IDS.opencodeGo, openCodeGoSummary);
+  extendedRow(EXTENDED_SOURCE_IDS.opencode, showOpenCodeLocal, "opencode-local-stats",
+    resolveIcon(["opencode"], "Activity"), "OpenCode", EXTENDED_SOURCE_IDS.opencode, openCodeLocalSummary);
+
+  if (showAntigravity) {
+    for (const { id, label, quota } of accounts) {
+      const groups = quota?.status === "available" ? quota.groups : [];
+      const focus = { screenId: USAGE_SCREEN_ID, params: { focus: id } };
+      const agyIcon = resolveIcon([id, "antigravity"], "Cpu");
+      if (!groups.length) {
+        pushRow(`agy:${id}`, label,
+          <SidebarRow id={id} icon={agyIcon} label={label}
+            active={isOnUsageScreen && activeFocus === id} onPress={() => openScreen(focus)}
+            trailing={renderTrailing(antigravityFallbackSummary(quota))} />);
+        continue;
+      }
+      for (const group of groups) {
+        const rowLabel = shortAntigravityGroupLabel(group.name).replace("AGY ", label.replace(/^Antigravity/i, "AGY") + " ");
+        pushRow(`agy:${id}:${group.name}`, rowLabel,
+          <SidebarRow id={id + "-" + group.name} icon={agyIcon} label={rowLabel}
+            active={isOnUsageScreen && activeFocus === id} onPress={() => openScreen(focus)}
+            trailing={renderTrailing(buildAntigravityGroupSummary(group))} />);
+      }
+    }
+  }
+
+  extendedRow(EXTENDED_SOURCE_IDS.pi, showPi, "pi-usage",
+    resolveIcon(["pi"], "Terminal"), "Pi", EXTENDED_SOURCE_IDS.pi, piSummary);
+
+  const orderedRows = applyRowOrder(rows, visibility.rowOrder);
+  // Published after render so the settings screen lists exactly these rows.
+  queueMicrotask(() =>
+    publishSidebarRows(orderedRows.map(({ key, label }) => ({ key, label }))),
+  );
+
   const hasAnyVisibleRow =
-    visibleProviders.length > 0 ||
+    rows.length > 0 ||
     showClaudeUnconfigured ||
     showDeepSeek ||
     showOpenCodeGo ||
@@ -514,123 +724,9 @@ export function UsageSidebarFooterItem({
             primaryColor: theme.colors.statusDanger,
           })}
         />
-      ) : (
-        visibleProviders.map((provider, index) => {
-          const focusKey = providerFocusKey(provider, index);
-          const summary = buildProviderSummary(provider);
-          return (
-            <SidebarRow
-              key={focusKey}
-              id={`provider-${provider.providerId}-${index}`}
-              icon={resolveIcon([provider.providerId], "Gauge")}
-              label={buildRowLabel(provider, duplicateNames, index)}
-              active={isOnUsageScreen && activeFocus === focusKey}
-              onPress={() => openScreen({ screenId: USAGE_SCREEN_ID, params: { focus: focusKey } })}
-              trailing={renderTrailing(summary)}
-            />
-          );
-        })
-      )}
-
-      {showClaudeUnconfigured ? (
-        <SidebarRow
-          id="provider-claude-unconfigured"
-          icon={resolveIcon(["claude"], "Gauge")}
-          label={t("claude.title")}
-          active={isOnUsageScreen && activeFocus === "claude-unconfigured"}
-          onPress={() =>
-            openScreen({
-              screenId: USAGE_SCREEN_ID,
-              params: { focus: "claude-unconfigured" },
-            })
-          }
-          trailing={renderTrailing({
-            primary: t("common.unconfigured"),
-            primaryColor: theme.colors.foregroundMuted,
-          })}
-        />
       ) : null}
 
-      {showDeepSeek ? (
-        <SidebarRow
-          id="deepseek-balance"
-          icon={resolveIcon(["deepseek", "dsh"], "Wallet")}
-          label="DeepSeek"
-          active={isOnUsageScreen && activeFocus === EXTENDED_SOURCE_IDS.deepseek}
-          onPress={() =>
-            openScreen({
-              screenId: USAGE_SCREEN_ID,
-              params: { focus: EXTENDED_SOURCE_IDS.deepseek },
-            })
-          }
-          trailing={renderTrailing(deepSeekSummary)}
-        />
-      ) : null}
-
-      {showOpenCodeGo ? (
-        <SidebarRow
-          id="opencode-go-quota"
-          icon={resolveIcon(["opencode-go", "opencode"], "Zap")}
-          label="OpenCode Go"
-          active={isOnUsageScreen && activeFocus === EXTENDED_SOURCE_IDS.opencodeGo}
-          onPress={() =>
-            openScreen({
-              screenId: USAGE_SCREEN_ID,
-              params: { focus: EXTENDED_SOURCE_IDS.opencodeGo },
-            })
-          }
-          trailing={renderTrailing(openCodeGoSummary)}
-        />
-      ) : null}
-
-      {showOpenCodeLocal ? (
-        <SidebarRow
-          id="opencode-local-stats"
-          icon={resolveIcon(["opencode"], "Activity")}
-          label="OpenCode"
-          active={isOnUsageScreen && activeFocus === EXTENDED_SOURCE_IDS.opencode}
-          onPress={() =>
-            openScreen({
-              screenId: USAGE_SCREEN_ID,
-              params: { focus: EXTENDED_SOURCE_IDS.opencode },
-            })
-          }
-          trailing={renderTrailing(openCodeLocalSummary)}
-        />
-      ) : null}
-
-      {showAntigravity && accounts.map(({ id, label, quota }) => {
-        const groups = quota?.status === "available" ? quota.groups : [];
-        const focus = { screenId: USAGE_SCREEN_ID, params: { focus: id } };
-        const agyIcon = resolveIcon([id, "antigravity"], "Cpu");
-        if (!groups.length) return (
-          <SidebarRow key={id} id={id} icon={agyIcon} label={label}
-            active={isOnUsageScreen && activeFocus === id} onPress={() => openScreen(focus)}
-            trailing={renderTrailing(antigravityFallbackSummary(quota))} />
-        );
-        return groups.map((group) => (
-          <SidebarRow key={id + group.name} id={id + "-" + group.name} icon={agyIcon}
-            label={shortAntigravityGroupLabel(group.name).replace("AGY ", label.replace(/^Antigravity/i, "AGY") + " ")}
-            active={isOnUsageScreen && activeFocus === id} onPress={() => openScreen(focus)}
-            trailing={renderTrailing(buildAntigravityGroupSummary(group))} />
-        ));
-      })}
-
-      {showPi ? (
-        <SidebarRow
-          id="pi-usage"
-          icon={resolveIcon(["pi"], "Terminal")}
-          label="Pi"
-          active={isOnUsageScreen && activeFocus === EXTENDED_SOURCE_IDS.pi}
-          onPress={() =>
-            openScreen({
-              screenId: USAGE_SCREEN_ID,
-              params: { focus: EXTENDED_SOURCE_IDS.pi },
-            })
-          }
-          trailing={renderTrailing(piSummary)}
-        />
-      ) : null}
+      {orderedRows.map((row) => row.node)}
 
       {!hasAnyVisibleRow ? (
         <SidebarRow

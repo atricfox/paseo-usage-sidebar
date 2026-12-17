@@ -206,6 +206,12 @@ export const en = {
     errInvalidJson: "Pi auth file at {{path}} is not valid JSON.",
   },
   settings: {
+    sectionOrder: "Sidebar order",
+    orderEmpty: "No quota rows are shown in the sidebar yet",
+    moveUp: "Move up",
+    moveDown: "Move down",
+    orderReset: "Restore default order",
+    orderResetAction: "Restore",
     sectionLanguage: "Language",
     languageLabel: "Plugin language",
     languageHint: "Choose whether this plugin follows the Paseo app language, your OS system language, or a fixed language on this device.",

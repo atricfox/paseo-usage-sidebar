@@ -206,6 +206,12 @@ export const zhCN = {
     errInvalidJson: "Pi 凭证文件 {{path}} 不是有效的 JSON。",
   },
   settings: {
+    sectionOrder: "侧边栏顺序",
+    orderEmpty: "侧边栏还没有显示任何配额行",
+    moveUp: "上移",
+    moveDown: "下移",
+    orderReset: "恢复默认顺序",
+    orderResetAction: "恢复",
     sectionLanguage: "语言",
     languageLabel: "插件显示语言",
     languageHint: "可选择跟随 Paseo 应用语言、跟随当前设备系统语言，或固定使用英文 / 简体中文（按设备独立保存）。",

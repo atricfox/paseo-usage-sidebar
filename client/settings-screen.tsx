@@ -8,7 +8,8 @@ import {
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { useMemo } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
+import { moveRow, usePublishedSidebarRows } from "./row-order";
 import {
   EXTENDED_SOURCE_IDS,
   providerVisibilityId,
@@ -32,6 +33,7 @@ export function UsageSettingsScreen({ theme, host }: PluginSurfaceProps) {
   } = usePluginI18n();
   const visibility = useUsageVisibility(host.id);
   const providersQuery = useProviderUsageQuery(host.id);
+  const sidebarRows = usePublishedSidebarRows();
 
   const styles = useMemo(
     () => ({
@@ -45,6 +47,25 @@ export function UsageSettingsScreen({ theme, host }: PluginSurfaceProps) {
       error: {
         color: theme.colors.statusDanger,
         fontSize: 13,
+      },
+      orderButtons: {
+        flexDirection: "row" as const,
+        gap: 6,
+      },
+      orderButton: {
+        minWidth: 32,
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 6,
+        alignItems: "center" as const,
+        backgroundColor: theme.colors.surface2,
+      },
+      orderButtonText: {
+        fontSize: 13,
+        color: theme.colors.foreground,
+      },
+      orderButtonDisabled: {
+        opacity: 0.35,
       },
     }),
     [theme],
@@ -193,6 +214,47 @@ export function UsageSettingsScreen({ theme, host }: PluginSurfaceProps) {
       ) : null}
 
       {languageSection}
+
+      <SettingsSection title={t("settings.sectionOrder")}>
+        <SettingsCard>
+          {sidebarRows.length === 0 ? (
+            <SettingsRow label={t("settings.orderEmpty")} />
+          ) : (
+            sidebarRows.map((row, index) => {
+              const keys = sidebarRows.map((item) => item.key);
+              const move = (direction: -1 | 1) =>
+                void visibility.setRowOrder(moveRow(keys, row.key, direction));
+              const button = (direction: -1 | 1, glyph: string, a11y: string, disabled: boolean) => (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${a11y} ${row.label}`}
+                  disabled={disabled}
+                  onPress={() => move(direction)}
+                  style={[styles.orderButton, disabled ? styles.orderButtonDisabled : null]}
+                >
+                  <Text style={styles.orderButtonText}>{glyph}</Text>
+                </Pressable>
+              );
+              return (
+                <SettingsRow key={row.key} label={row.label}>
+                  <View style={styles.orderButtons}>
+                    {button(-1, "↑", t("settings.moveUp"), visibility.saving || index === 0)}
+                    {button(1, "↓", t("settings.moveDown"), visibility.saving || index === sidebarRows.length - 1)}
+                  </View>
+                </SettingsRow>
+              );
+            })
+          )}
+          {visibility.rowOrder.length > 0 ? (
+            <SettingsAction
+              label={t("settings.orderReset")}
+              actionLabel={t("settings.orderResetAction")}
+              disabled={visibility.saving}
+              onPress={() => void visibility.setRowOrder([])}
+            />
+          ) : null}
+        </SettingsCard>
+      </SettingsSection>
 
       <SettingsSection title={t("settings.sectionBuiltin")}>
         <SettingsCard>
