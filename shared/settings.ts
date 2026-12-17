@@ -4,9 +4,11 @@ import { z } from "zod";
 export const usageSidebarSettings = defineSettings({
   id: "display",
   scope: "host",
-  version: 3,
+  version: 4,
   schema: z.object({
     hiddenIds: z.array(z.string()).default([]),
+    /** Sidebar row keys in the order the user arranged them. */
+    rowOrder: z.array(z.string()).default([]),
     reuseOpenCodeCredentials: z.boolean().default(false),
     reusePiCredentials: z.boolean().default(false),
     showOpenCodeFreeModels: z.boolean().default(false),
@@ -25,11 +27,15 @@ export const usageSidebarSettings = defineSettings({
               ? legacy.reuseOpenCodeCredentials
               : false,
         reusePiCredentials: false,
+        rowOrder: [],
         showOpenCodeFreeModels:
           typeof legacy.showOpenCodeFreeModels === "boolean"
             ? legacy.showOpenCodeFreeModels
             : false,
       };
+    }
+    if (fromVersion === 3 && values && typeof values === "object") {
+      return { ...(values as Record<string, unknown>), rowOrder: [] };
     }
     return values;
   },
